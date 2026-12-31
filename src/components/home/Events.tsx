@@ -12,19 +12,18 @@ interface Tag {
 interface Evento {
   id: string;
   nome: string;
-  descricao: string | null;
   data_evento: string;
   horario: string;
   dia_semana: string | null;
   periodo: string | null;
-  link: string | null;
   imagem: string | null;
   modalidade: string | null;
-  endereco: string | null;
   cidade: string | null;
   estado: string | null;
   tags: Tag[];
 }
+
+type EventoRow = Omit<Evento, 'tags'> & { evento_tags: { tags: Tag }[] };
 
 function parseEventDate(dateStr: string): Date {
   if (!dateStr) return new Date(0);
@@ -196,6 +195,17 @@ function EventCard({ event, index }: { event: Evento; index: number }) {
 
 const PAGE_SIZE = 9;
 
+const EVENT_FIELDS =
+  'id, nome, data_evento, horario, dia_semana, periodo, imagem, modalidade, cidade, estado, evento_tags(tags(id, nome, cor))';
+
+// Data de hoje no fuso de quem visita, no formato AAAA-MM-DD.
+function todayIso(): string {
+  const now = new Date();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${now.getFullYear()}-${month}-${day}`;
+}
+
 export default function Events() {
   const [events, setEvents] = useState<Evento[]>([]);
   const visible = PAGE_SIZE;
@@ -205,29 +215,21 @@ export default function Events() {
   useEffect(() => {
     async function load() {
       try {
-        const [eventsRes, tagsRes] = await Promise.all([
-          supabase.from('eventos').select('*').order('data_evento', { ascending: true }),
-          supabase.from('evento_tags').select('evento_id, tags(id, nome, cor)'),
-        ]);
+        // Só os próximos, já filtrados e ordenados no banco: o Supabase devolve no máximo 1000 linhas
+        // por consulta, e buscar a tabela inteira fazia eventos e tags sumirem sem erro.
+        const { data, error } = await supabase
+          .from('eventos')
+          .select(EVENT_FIELDS)
+          .gte('data_evento_date', todayIso())
+          .order('data_evento_date', { ascending: true })
+          .order('horario', { ascending: true })
+          .order('id', { ascending: true })
+          .limit(PAGE_SIZE + 1)
+          .overrideTypes<EventoRow[], { merge: false }>();
 
-        if (eventsRes.error) throw eventsRes.error;
-        if (tagsRes.error) throw tagsRes.error;
+        if (error) throw error;
 
-        const tagsMap: Record<string, Tag[]> = {};
-        for (const row of tagsRes.data as unknown as { evento_id: string; tags: Tag }[]) {
-          if (!tagsMap[row.evento_id]) tagsMap[row.evento_id] = [];
-          tagsMap[row.evento_id].push(row.tags);
-        }
-
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-
-        const upcoming = eventsRes.data
-          .filter((e) => parseEventDate(e.data_evento) >= today)
-          .sort((a, b) => parseEventDate(a.data_evento).getTime() - parseEventDate(b.data_evento).getTime())
-          .map((e) => ({ ...e, tags: tagsMap[e.id] || [] }));
-
-        setEvents(upcoming);
+        setEvents(data.map(({ evento_tags, ...event }) => ({ ...event, tags: evento_tags.map((row) => row.tags) })));
       } catch {
         setError(true);
       } finally {
